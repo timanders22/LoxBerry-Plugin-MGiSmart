@@ -2551,7 +2551,7 @@ if ($mg_ampel !== null) {
     }
 }
 if ($mg_ampel_rot) { ?>
-<div class="sm-warnung"><?= mg_e(mg_t('TEST.AMPEL_ROT')) ?>
+<div class="sm-warnung"><?= mg_e(mg_t('TEST.AMPEL_ROT')) ?>&#32;
 <a href="index.php?form=gateway"><?= mg_e(mg_t('REITER.GATEWAY')) ?></a></div>
 <?php } ?>
 <h2><?= mg_e(mg_t('TEST.H_PRUEFUNG')) ?></h2>
