@@ -135,6 +135,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * Hausherrn 12.11.2026): Einstellungen sichern und zurueckspielen nach denselben Regeln wie in den
  * anderen Linien. Die Beschreibung dieser Linie steht in mg_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.51, Regeln/07)
 
 /* Die LoxBerry-Wurzel: $LBHOMEDIR, wenn dort config/plugins, data/plugins und
@@ -368,6 +369,7 @@ function mg_vorgaben()
         'ansage_regeln' => ansage_regeln_vorgaben(),
         'ansage_haken' => mg_ansage_haken_vorgabe(),
         'meldung' => meld_vorgaben(mg_meld_haken_vorgabe(), mg_meld_haken_vorgabe()),     // 1.1.51: Meldungen an SignalBot, ab Werk aus
+        'schaubild' => schaubild_vorgaben(),
         'ansage_token_herkunft' => array(),     // Feldname => 'nachbar': uebernommen, nicht von Hand (Stamm 1.3.1)
 
         // --- Kabel vergessen (1.1.31) ---
@@ -1109,7 +1111,15 @@ function mg_fahrzeug_anzahl($cfg = null)
 function mg_base_topic($nr = 1, $cfg = null)
 {
     if ($cfg === null) {
-        $cfg = mg_config();
+        $f = &mg_fest();
+        if (is_array($f)) {
+            if (!isset($f['cfg'])) {
+                $f['cfg'] = mg_config();
+            }
+            $cfg = $f['cfg'];
+        } else {
+            $cfg = mg_config();
+        }
     }
     $prefix = trim((string) $cfg['prefix']) !== '' ? trim((string) $cfg['prefix']) : 'saic';
     $user = trim((string) $cfg['saic_user']);
@@ -1640,8 +1650,27 @@ function mg_lesen_lage_merken($rc, $ok, $text)
         'ok' => (int) $ok, 'text' => (string) $text));
 }
 
+/** Fester Stand fuer die Dauer eines Aufbaus (null = aus): dann lesen mg_raw() und mg_base_topic() einmal statt je Wert. */
+function &mg_fest()
+{
+    static $f = null;
+    return $f;
+}
+
 /** Rohwerte der letzten Momentaufnahme. */
 function mg_raw()
+{
+    $f = &mg_fest();
+    if (is_array($f)) {
+        if (!isset($f['roh'])) {
+            $f['roh'] = mg_raw_lesen();
+        }
+        return $f['roh'];
+    }
+    return mg_raw_lesen();
+}
+
+function mg_raw_lesen()
 {
     $p = mg_paths();
     $d = mg_json_lesen($p['datadir'] . '/werte.json');
@@ -8571,6 +8600,7 @@ function mg_wert_regeln()
         'ansage_regeln' => array('ansage_regeln'),
         'ansage_haken' => array('ansage_haken'),
         'meldung' => array('meldung'),     // 1.1.51: Block des gemeinsamen Moduls meldung.php
+        'schaubild' => array('schaubild'),
         'ansage_token_herkunft' => array('ansage_herkunft'),
         'kabel_soc' => array('ganz', 1, 100),
         'kabel_uhr' => array('uhrzeit'),
@@ -8766,6 +8796,9 @@ function mg_wert_pruefen($k, $w, $formular = false)
         }
         return array(true, $w, '');
     }
+    if ($art === 'schaubild') {
+        return schaubild_block_ok($w) ? array(true, $w, '') : array(false, null, schaubild_t('BLOCK_FORM', array('t' => 'mg_t')));
+    }
     if ($art === 'ansage_haken') {
         if (!is_array($w)) { return array(false, null, mg_t('WERT.ANSAGE')); }
         $aus = array();
@@ -8817,7 +8850,8 @@ function mg_sicherung_neue_schluessel()
                  'vorklima_wetter_ein', 'vorklima_kalt_unter', 'vorklima_heiss_ueber',
                  'tts', 'ansage_regeln', 'ansage_haken', 'ansage_token_herkunft', 'kabel_soc', 'kabel_uhr', 'kabel_abfahrt_min',
                  'signal_kabel', 'signal_praefix', 'vorklima_min_soc', 'vorklima_nur_kabel', 'haus_fahrzeug_ein',     // 1.1.31
-                 'meldung');     // 1.1.51
+                 'meldung',     // 1.1.51
+                 'schaubild');
 }
 
 /* Eine Sicherungsdatei einlesen - und dabei NICHTS durchgehen lassen.
@@ -8885,6 +8919,7 @@ function mg_sicherung_beschreibung()
     $schluessel['ansage_regeln'] = sicherung_block(array_keys(ansage_regeln_vorgaben()));
     $schluessel['ansage_haken'] = sicherung_block(array_keys(mg_ansage_haken_vorgabe()));
     $schluessel['meldung'] = meld_sicherung_knoten(mg_meld_anlaesse(), mg_meld_k());     // 1.1.51
+    $schluessel['schaubild'] = schaubild_sicherung_knoten(array('t' => 'mg_t'));
     foreach (array_keys($vorg) as $k) {
         $schluessel[$k]['wandeln'] = $wandeln($k);
     }

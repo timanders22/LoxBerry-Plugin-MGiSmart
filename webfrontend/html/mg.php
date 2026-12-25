@@ -27,6 +27,8 @@
  * einziges Zugangswort.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 require_once __DIR__ . '/mg_lib.php';
 
 /* Diese Datei ist der UNANGEMELDETE Endpunkt. Sie darf lesen und
@@ -198,6 +200,11 @@ if (mg_gesetzt('cmd')) {
     }
     // Gruppe 39 (1.1.28, 2.2/2.3): dieselbe Funktion wie die Befehlsbruecke, Quelle http (mit Wartezeit).
     list($mg_ok, $mg_info, $mg_code) = mg_befehl_annehmen($mg_befehl, $mg_wert, $mg_nr, 'http');
+    $mg_band = array('fahrzeug=' . $mg_nr);
+    foreach ($mg_wert as $mg_k => $mg_w) {
+        $mg_band[] = $mg_k . '=' . $mg_w;
+    }
+    schaubild_band_merken('http', $mg_befehl, implode(' ', $mg_band), (int) $mg_ok > 0, (int) $mg_ok > 0 ? '' : $mg_info);
     $mg_ergebnis = 'CMD;OK=' . (int) $mg_ok . ';CODE=' . $mg_code
                  . ';INFO=' . str_replace(array(';', "\n", "\r"), ' ', $mg_info);
     /* X-7 (Entscheidung Nr. 19, seit 1.1.21): derselbe Sollwert innerhalb von

@@ -20,6 +20,7 @@
 # [upgrade_daten] Argumente des Installers festhalten - unten sichert der gemeinsame Baustein
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
 
 PFOLDER="${3:-mgismart}"
 # Gruppe 39 (1.1.28, V7-a/T1-3): dieselbe Pruefung wie preinstall.sh - ein Ordnername

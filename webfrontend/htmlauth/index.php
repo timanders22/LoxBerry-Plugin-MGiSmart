@@ -18,6 +18,9 @@
  * vorsieht, war damit genau dort tot, wo man ihn braucht.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('ankunft_art' => 1, 'ankunft_quelle' => 1, 'fzname' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1,
+    'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1, 'vin' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* Die Bibliothek: die Wurzel wird GELESEN, der Ordnername kommt aus dem
@@ -117,7 +120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 /* Aktiver Reiter. Die Positivliste steht ausgeschrieben - so findet
  * hausstandard_pruefen.py sie; die Kongruenz mit Leiste und Bereichen
  * prueft der Reiter Test nach. */
-$mg_reiter = array('tab-settings', 'tab-mqtt', 'tab-gateway', 'tab-loxone',
+$mg_reiter = array('tab-settings', 'tab-schaubild', 'tab-mqtt', 'tab-gateway', 'tab-loxone',
                    'tab-ladungen', 'tab-test', 'tab-log');
 $mg_tab = 'tab-settings';
 if (isset($_POST['activetab']) && in_array((string) $_POST['activetab'], $mg_reiter, true)) {
@@ -304,7 +307,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['sendcmd'])
     && is_string($_POST['sendcmd'])) {
     $mg_snr = max(1, (int) (isset($_POST['snr']) ? $_POST['snr'] : 1));
     $mg_swert = isset($_POST['swert']) && is_string($_POST['swert']) ? $_POST['swert'] : null;
-    if (!preg_match('/^[a-z0-9_]{1,32}$/', (string) $_POST['sendcmd'])) {
+    if (!preg_match('/^[a-z0-9_]{1,32}\z/', (string) $_POST['sendcmd'])) {
         $mg_fehler[] = mg_t('MELDUNG.BEFEHL_UNGUELTIG');
     } else {
         // Gruppe 39 (1.1.28, 2.2): dieselbe Funktion wie Endpunkt und Bruecke, Quelle oberflaeche.
@@ -881,6 +884,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $mg_formular === 'gw_vins') {
     $mg_tab = 'tab-gateway';
 }
 
+$mg_sb = require __DIR__ . '/schaubild_linie.php';
+$mg_sb_felder = '<input data-role="none" type="hidden" name="formular" value="schaubild"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild"><input data-role="none" type="hidden" name="fmt" value="' . mg_e($mg_fmt) . '">';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $mg_formular === 'schaubild') {
+    list($mg_sb_ok, $mg_sb_satz) = schaubild_absenden($mg_sb, $_POST);
+    if ($mg_sb_ok) { $mg_meldungen[] = $mg_sb_satz; } else { $mg_fehler[] = $mg_sb_satz; }
+    $mg_tab = 'tab-schaubild';
+}
+
 /* ==================================================================
  * JEDER POST-ZWEIG ENDET MIT EINER UMLEITUNG (seit 1.1.18, Befund U1)
  *
@@ -899,6 +910,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     header('Location: index.php?form=' . rawurlencode(substr($mg_tab, 4)), true, 303);
     exit;
 }
+schaubild_abruf($mg_sb, $mg_sb_felder);
 /* Das GET danach: die Einmalmeldung lesen - und nur hier, nie beim POST
  * (Regeln/04: sonst verhindert ein alter Fehlertext das naechste Speichern). */
 $mg_flash = mg_flash_lesen();
@@ -944,6 +956,8 @@ if ($mg_tab === 'tab-gateway' && isset($_GET['gwlog']) && $_GET['gwlog'] === '1'
 }
 $mg_roh = mg_raw();
 $mg_pruefzeilen = mg_selbsttest($mg_tab === 'tab-test');
+list($mg_sb_ok, $mg_sb_satz) = schaubild_pruefzeile($mg_sb);
+$mg_pruefzeilen[] = array('bez' => 'SCHAUBILD.PRUEFUNG', 'ok' => $mg_sb_ok ? 1 : 0, 'text' => $mg_sb_satz);
 /* A2 (seit 1.1.19): derselbe Befund wie bin/healthcheck, hier ohne eigene
  * Messung - er liest die Ampel, die oben gemessen wurde, und die Staende des
  * Takts. */
@@ -1074,6 +1088,14 @@ if (class_exists('LBWeb', false)) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. */
@@ -1203,6 +1225,8 @@ $mg_kopf_fass = ($mg_kopf_gw === null || (int) $mg_kopf_gw['fassung'] === 0) ? m
 <div class="sm-tabs">
 	<a data-role="none" class="sm-tab<?= $mg_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?= mg_e(mg_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a data-role="none" class="sm-tab<?= $mg_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?= mg_e(mg_t('SCHAUBILD.REITER')) ?></a>
 	<a data-role="none" class="sm-tab<?= $mg_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a data-role="none" class="sm-tab<?= $mg_tab === 'tab-gateway' ? ' sm-active' : '' ?>" data-ziel="tab-gateway"
@@ -1576,6 +1600,12 @@ for ($mg_i = 0; $mg_i < max(1, $mg_anzahl); $mg_i++) {
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="mg_zurueck" value="1"><?= mg_t('EINST.K_ZURUECK') ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Schaubild ================= -->
+<div class="sm-seite<?= $mg_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= mg_e(mg_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($mg_sb, $mg_sb_felder) ?>
 </div>
 
 <!-- ================= MQTT ================= -->
@@ -1956,7 +1986,7 @@ if ($mg_eok) {
     foreach (explode("\n", trim($mg_env)) as $mg_ez) {
         $mg_et = explode('=', $mg_ez, 2);
         if (in_array($mg_et[0], array('SAIC_PASSWORD', 'MQTT_PASSWORD'), true)) {
-            $mg_ez = $mg_et[0] . '=' . sprintf(mg_t('GW.MASKIERT'), strlen(isset($mg_et[1]) ? $mg_et[1] : ''));
+            $mg_ez = $mg_et[0] . '=' . mg_t('GW.MASKIERT');
         }
         $mg_envzeilen[] = $mg_ez;
     }
@@ -2757,6 +2787,7 @@ if ($mg_bblog) { ?>
 	zeige(<?= json_encode($mg_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if (class_exists('LBWeb', false)) {
     LBWeb::lbfooter();
