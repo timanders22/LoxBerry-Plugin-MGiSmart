@@ -958,10 +958,10 @@ $mg_roh = mg_raw();
 $mg_pruefzeilen = mg_selbsttest($mg_tab === 'tab-test');
 list($mg_sb_ok, $mg_sb_satz) = schaubild_pruefzeile($mg_sb);
 $mg_pruefzeilen[] = array('bez' => 'SCHAUBILD.PRUEFUNG', 'ok' => $mg_sb_ok ? 1 : 0, 'text' => $mg_sb_satz);
-/* A2 (seit 1.1.19): derselbe Befund wie bin/healthcheck, hier ohne eigene
+/* A2 (seit 1.1.19): der gemeinsame Befund, ohne eigene
  * Messung - er liest die Ampel, die oben gemessen wurde, und die Staende des
  * Takts. */
-$mg_befund = mg_befund(false);
+$mg_befund = mg_befund();
 list($mg_bg_status, $mg_bg_text) = mg_befund_gesamt($mg_befund);
 $mg_ladungen = mg_ladungen_lesen(100);
 
@@ -1186,7 +1186,7 @@ if (class_exists('LBWeb', false)) {
 <?php
 /* Kopf (Entscheidung Nr. 43, seit 1.1.24): Statusuebersicht ueber den
  * Reitern, immer sichtbar. Die Zeilen stammen aus $mg_befund (oben, A2) -
- * derselbe Befund wie Reiter Gateway, Reiter Test und bin/healthcheck; hier
+ * derselbe Befund wie Reiter Gateway und Reiter Test; hier
  * wird nichts neu gemessen. */
 $mg_kopf_b = array();
 foreach ($mg_befund as $mg_kopf_e) {

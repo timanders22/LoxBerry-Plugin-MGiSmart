@@ -137,6 +137,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.1.51, Regeln/07)
+require_once __DIR__ . '/gesund.php';
 
 /* Die LoxBerry-Wurzel: $LBHOMEDIR, wenn dort config/plugins, data/plugins und
  * config/system/general.json liegen, sonst die Aufwaertssuche
@@ -5281,7 +5282,7 @@ function mg_upgrade_marke_liegt($jetzt = null)
         return false;
     }
     $t = (int) $t;
-    return $t <= $jetzt && $jetzt - $t < 3600;
+    return $t <= $jetzt + 300 && $jetzt - $t < 3600;
 }
 
 /** Der Stand des Laufzaehlers, -1 = seit dem Start noch kein Lauf. */
@@ -5795,10 +5796,10 @@ function mg_mqtt_gateway_info()
     if (!isset($d['Mqtt']) || !is_array($d['Mqtt'])) {
         return null;
     }
-    $auto = isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : '';
+    $auto = isset($d['Mqtt']['Gatewayautostart']) ? $d['Mqtt']['Gatewayautostart'] : null;
     $fassung = isset($d['Mqtt']['Gatewayversion']) ? (int) $d['Mqtt']['Gatewayversion'] : 0;
     return array(
-        'autostart' => in_array((string) $auto, array('1', 'true'), true),
+        'autostart' => gesund_autostart($auto),
         'fassung' => $fassung,
     );
 }
@@ -7427,8 +7428,8 @@ function mg_mqtt_anmeldung_senden($cfg = null)
 /* ==================================================================
  * Der gemeinsame Befund (seit 1.1.19, Bauliste A2)
  *
- * EINE Funktion fuer Oberflaeche (Reiter Gateway einrichten), Reiter Test
- * und bin/healthcheck (Regeln/03, "Der Befund gehoert in EINE Funktion").
+ * EINE Funktion fuer den Kopf der Oberflaeche, den Reiter Gateway einrichten
+ * und den Reiter Test. Der Healthcheck urteilt in mg_gesund_lage().
  * Status nach der Skala des LoxBerry-Healthchecks: 3 Fehler, 4 Warnung,
  * 5 in Ordnung, 6 Hinweis; -1 heisst "entfaellt" (etwa kein Container, den
  * das Plugin eingerichtet hat) und zaehlt nicht mit.
@@ -7438,13 +7439,9 @@ function mg_mqtt_anmeldung_senden($cfg = null)
  * Momentaufnahme gegen das Dreifache des Takts (MG_OK_ALTER_MIN,
  * Entscheidung 4). Ein einzelner misslungener Lauf bleibt darunter.
  *
- * $live = true (nur bin/healthcheck): docker wird mit kurzer Zeitgrenze
- * gefragt, und ist die letzte Momentaufnahme zu alt, fragt eine einzelne
- * Anmeldung beim Broker nach dem Grund (mg_mqtt_rueckfrage(), 2 s Aufbau,
- * 1 s je Lesen). Sonst werden nur die zuletzt gemessenen Staende gelesen.
- * Geschrieben wird in beiden Faellen nichts.
+ * Gelesen werden nur die zuletzt gemessenen Staende, geschrieben wird nichts.
  * ================================================================== */
-function mg_befund($live = false)
+function mg_befund()
 {
     $cfg = mg_config();
     $b = array();
@@ -7482,18 +7479,6 @@ function mg_befund($live = false)
         $add('BEFUND.BROKER', 3, $ll['text']);
     } elseif ($ll['zeit'] > 0 && $ll['rc'] === 27) {
         $add('BEFUND.BROKER', 5, $ll['text']);
-    } elseif ($live) {
-        $prefix = trim((string) $cfg['prefix']) !== '' ? trim((string) $cfg['prefix']) : 'saic';
-        $rf = mg_mqtt_rueckfrage(array($prefix . '/_internal/lwt'));
-        if ($rf['lage'] === 'ok' || $rf['connack'] === 0) {
-            $add('BEFUND.BROKER', 5, mg_t('BEFUND.BROKER_JETZT'));
-        } elseif ($rf['connack'] > 0) {
-            $add('BEFUND.BROKER', 3, mg_sub_klartext($rf['connack'] === 4 ? 4 : 5, '', $cfg));
-        } elseif (strpos($rf['grund'], 'keine Verbindung') === 0) {
-            $add('BEFUND.BROKER', 3, mg_sub_klartext(14, '', $cfg));
-        } else {
-            $add('BEFUND.BROKER', 4, $rf['grund']);
-        }
     } else {
         $add('BEFUND.BROKER', 6, $ll['zeit'] > 0 && $ll['text'] !== '' ? $ll['text'] : mg_t('RC.NICHT_GEMESSEN'));
     }
@@ -7503,27 +7488,6 @@ function mg_befund($live = false)
     $angelegt = is_file(mg_gw_merkdatei()) || ($amp !== null && !empty($amp['eigen']));
     if (!$angelegt) {
         $add('BEFUND.CONTAINER', -1, mg_t('BEFUND.CONTAINER_ENTFAELLT'));
-    } elseif ($live) {
-        list($lage, $lagesatz) = mg_docker_lage(5);
-        if ($lage !== 'ok') {
-            $add('BEFUND.CONTAINER', in_array($lage, array('fehlt', 'dienst_aus'), true) ? 3 : 4, $lagesatz);
-        } else {
-            list($d_ok, $liste) = mg_gw_eigene(5);
-            if (!$d_ok) {
-                $add('BEFUND.CONTAINER', 4, mg_t('GW.A_DOCKER_STUMM'));
-            } elseif (!$liste) {
-                $add('BEFUND.CONTAINER', 3, mg_t('BEFUND.CONTAINER_FEHLT'));
-            } else {
-                $k = mg_gw_kurz($liste[0]);
-                if (!$k['laeuft']) {
-                    $add('BEFUND.CONTAINER', 3, sprintf(mg_t('GW.A_ANGEHALTEN'), $k['status']));
-                } elseif ($k['neustarts'] > 5) {
-                    $add('BEFUND.CONTAINER', 3, sprintf(mg_t('GW.A_SCHLEIFE'), $k['neustarts']));
-                } else {
-                    $add('BEFUND.CONTAINER', 5, sprintf(mg_t('GW.A_LAEUFT'), mg_dauer_text($k['seit']), $k['neustarts']));
-                }
-            }
-        }
     } elseif ($amp === null) {
         $add('BEFUND.CONTAINER', 6, mg_t('GW.A_UNGEMESSEN'));
     } else {
@@ -7605,6 +7569,50 @@ function mg_befund_gesamt(array $b)
         return array(5, sprintf(mg_t('BEFUND.ALLES_OK'), $gezaehlt));
     }
     return array($schlecht, implode(' | ', $teile));
+}
+
+/* ---------------- Healthcheck (bin/healthcheck, gesund.php) ---------------- */
+
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, kein Netz, kein docker. Fristen wie mg_befund(). */
+function mg_gesund_lage()
+{
+    $p = mg_paths();
+    $cfg = mg_config();
+    $fehlt = array();
+    if (trim((string) $cfg['saic_user']) === '') { $fehlt[] = mg_t('MQTTR.SAIC_USER'); }
+    if (mg_fahrzeug_anzahl($cfg) === 0) { $fehlt[] = mg_t('MQTTR.VIN'); }
+    $b = array(count($fehlt) === 2 ? gesund_b_einrichten(mg_t('GESUND.ZUGANG')) : gesund_b_fehlt($fehlt));
+    $alter = -1;
+    if (!$fehlt) {
+        $grenze = MG_OK_ALTER_MIN * 60;
+        $oben = gesund_laufzeit();
+        $lange = ($oben < 0 || $oben > 600) && gesund_dateialter($p['config']) > 600;     // nicht eben gestartet oder gespeichert
+        $ll = mg_lesen_lage();
+        $lauf = gesund_b_alter('LAUF', $ll['zeit'] > 0 ? max(0, time() - $ll['zeit']) : -1, $grenze);
+        if ($ll['zeit'] <= 0 && $lange && $lauf[0] === 4) { $lauf[0] = 3; }
+        $roh = mg_raw();
+        $wz = (int) $roh['anzahl'] > 0 ? strtotime((string) $roh['zeit']) : false;
+        $alter = $wz ? max(0, time() - $wz) : -1;
+        $werte = gesund_b_alter('WERTE', $alter, $grenze);
+        if ($alter < 0 && $lange && $werte[0] === 4) { $werte[0] = 3; }
+        if ($werte !== null) { $b[] = $lauf; }
+        if ($werte !== null && $lauf === null) {
+            $weg = !$ll['ok'] && in_array($ll['rc'], $werte[0] === 6 ? array(4, 5) : array(4, 5, 14), true);     // 14: beim Hochfahren nicht erreichbar
+            $b[] = $weg ? array(3, mg_t($ll['rc'] === 14 ? 'GESUND.BROKER_WEG' : 'GESUND.BROKER_ABGEWIESEN')) : null;
+            $b[] = $werte;
+        }
+        $prefix = trim((string) $cfg['prefix']) !== '' ? trim((string) $cfg['prefix']) : 'saic';
+        if ($werte === null && mg_bool_wert(mg_pick_abs($prefix . '/_internal/lwt'), -1) === 0) {
+            $b[] = array($lange ? 3 : ($oben >= 0 && $oben <= 600 ? 6 : 4), mg_t('GESUND.GATEWAY_OFFLINE'));
+        }
+        if (mg_gw_anmeldung($cfg, $roh)['stufe'] === 0) { $b[] = array(3, mg_t('GESUND.ANMELDUNG')); }
+        foreach (mg_fahrzeuge($cfg) as $nr => $f) {
+            if (mg_txt('command/error', '', $nr) !== '') { $b[] = array(6, sprintf(mg_t('GESUND.BEFEHL'), $f['name'])); }
+        }
+    }
+    $mqtt = !empty($cfg['mqtt_ein']);
+    return array('bereit' => !$fehlt, 'befunde' => $b, 'gut' => gesund_gut('WERTE', $alter),
+        'mqtt' => $mqtt ? 'broker' : '', 'haken' => $mqtt && !$fehlt ? mg_v2_haken($cfg) : null);
 }
 
 /** Eine Dauer in Sekunden fuer Menschen (Sekunde, Minute, Stunde, Tag). */
@@ -10385,50 +10393,16 @@ function mg_v2_haken($cfg = null)
     return $aus;
 }
 
-/** Die Liste der angehakten Datenpunkte aus subscriptions.json (Rein): Id => noncached. null = unlesbar. */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function mg_v2_abos($daten)
 {
-    if (!is_array($daten)) { return null; }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) { $liste = $daten[$s]; break; }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) { continue; }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) { $id = $e[$k]; break; }
-        }
-        if ($id === '') { continue; }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/** Soll gegen Ist (Rein): array(1|0, fehlt[], noncached_falsch[], da, soll). */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function mg_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ((bool) $abo[$e['thema']] !== (bool) $e['noncached']) {
-            $nc[] = $e['name'] . ($e['noncached'] ? ' (Noncached fehlt)' : ' (Noncached zu viel)');
-        }
-    }
-    return array(($fehlt || $nc) ? 0 : 1, $fehlt, $nc, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /** Selbsttestzeile "Gateway V2: alle Datenpunkte angehakt?": array(1|0|2, Text). Liest nur. */
@@ -10446,11 +10420,12 @@ function mg_v2_haken_lage($cfg = null)
     if ($abo === null) {
         return array(2, mg_t('PRUEFTEXT.V2_UNKLAR'));
     }
-    list($ok, $fehlt, $nc, $da, $soll) = mg_v2_haken_abgleich(mg_v2_haken($cfg), $abo);
+    list($ok, $fehlt, $nc_fehlt, $nc_zuviel, $da, $soll) = mg_v2_haken_abgleich(mg_v2_haken($cfg), $abo);
     $txt = sprintf(mg_t('PRUEFTEXT.V2_ZAHL'), $da, $soll);
     if ($fehlt) { $txt .= ' ' . sprintf(mg_t('PRUEFTEXT.V2_FEHLT'), implode(', ', array_slice($fehlt, 0, 12))
         . (count($fehlt) > 12 ? ' …' : '')); }
-    if ($nc) { $txt .= ' ' . sprintf(mg_t('PRUEFTEXT.V2_NC'), implode(', ', $nc)); }
+    if ($nc_fehlt) { $txt .= ' ' . gesund_t('HAKEN_NC', gesund_aufzaehlung($nc_fehlt)); }
+    if ($nc_zuviel) { $txt .= ' ' . gesund_t('HAKEN_NC_ZUVIEL', gesund_aufzaehlung($nc_zuviel)); }
     return array($ok, $txt);
 }
 
