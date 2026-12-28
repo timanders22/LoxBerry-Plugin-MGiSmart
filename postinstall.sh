@@ -188,6 +188,11 @@ fi
 mkdir -p "$DDIR/mosquitto" 2>/dev/null
 chmod 700 "$DDIR/mosquitto" 2>/dev/null
 
+# Bis 1.1.55 lagen die Merker "schon gemeldet" im Zwischenspeicher.
+for MG_M in "/tmp/$PFOLDER"/kabel[0-9]*.json "/tmp/$PFOLDER"/ansage_offen[0-9]*.json; do
+    [ ! -f "$MG_M" ] || [ -e "$DDIR/${MG_M##*/}" ] || mv "$MG_M" "$DDIR/" 2>/dev/null
+done
+
 if ! command -v mosquitto_sub >/dev/null 2>&1; then
     echo "<WARNING> mosquitto_sub wurde nicht gefunden."
     echo "<INFO> Nachinstallieren mit: sudo apt-get install -y mosquitto-clients"

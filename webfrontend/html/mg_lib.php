@@ -705,6 +705,26 @@ function mg_config()
     return $cfg;
 }
 
+/** Rueckt ein Geraet auf eine andere Nummer oder bekommt eine Nummer ein anderes Geraet, zieht das unter der Nummer Gemerkte mit.
+ *  $vor, $nach: Nummer => Anschrift, $dateien: Pfade mit %d. */
+function mg_merker_umziehen(array $vor, array $nach, array $dateien)
+{
+    $inhalt = array();
+    $weg = array_diff_assoc($vor, $nach);
+    $dazu = array_diff_assoc($nach, $vor);
+    foreach ($weg + $dazu as $n => $a) {
+        foreach ($dateien as $f) {
+            if (isset($weg[$n])) { $inhalt[$a][$f] = meld_merker_lesen(sprintf($f, $n)); }
+            meld_merker_schreiben(sprintf($f, $n), '');
+        }
+    }
+    foreach ($dazu as $n => $a) {
+        foreach (isset($inhalt[$a]) ? $inhalt[$a] : array() as $f => $text) {
+            if ($text !== '') { meld_merker_schreiben(sprintf($f, $n), $text, 0600); }
+        }
+    }
+}
+
 function mg_config_save(array $cfg)
 {
     $p = mg_paths();
@@ -714,9 +734,18 @@ function mg_config_save(array $cfg)
     // 'vin' mitfuehren: siehe mg_config().
     $cfg['vin'] = isset($cfg['vins'][0]) ? (string) $cfg['vins'][0] : '';
     $json = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $liste = function ($c) { $l = isset($c['vins']) && is_array($c['vins']) ? array_values($c['vins']) : array(); return $l ? array_combine(range(1, count($l)), $l) : array(); };
+    $vorher = $liste(mg_json_lesen($p['config']));
     // 0600, weil das Broker-Passwort darin steht.
     if (!mg_write_atomic($p['config'], $json, 0600)) {
         return false;
+    }
+    $nachher = $liste($cfg);
+    mg_merker_umziehen($vorher, $nachher, array($p['tmp'] . '/vorher%d.json', $p['tmp'] . '/meldung%d.json', $p['datadir'] . '/zustand%d.json',
+        $p['datadir'] . '/ansage_still%d.json', $p['datadir'] . '/ansage_offen%d.json', $p['datadir'] . '/kabel%d.json', $p['datadir'] . '/ladung_laufend%d.json'));
+    meld_umziehen($vorher, $nachher, mg_ansage_k(), ':');
+    foreach ($vorher ? array_diff($nachher, $vorher) : array() as $nr => $u) {     // was am neuen Fahrzeug schon ansteht, wird einmal gemeldet
+        mg_merker_schreiben('ansage_still' . $nr . '.json', array('fenster' => 1, 'fehler' => 1));
     }
     /* Die Sicherung wird GEPRUEFT geschrieben.
      *
@@ -3059,26 +3088,53 @@ function mg_ziele_x2_felder()
 
 /**
  * Der Zeitgeber "steht unverschlossen": true genau einmal je Stand, wenn ZU seit MG_ANSAGE_OFFEN_MIN Minuten 0 ist und das
- * Auto nicht faehrt. ZU = 1 raeumt ab; ZU unbekannt laesst den Stand stehen und meldet nichts. Fahrt beginnt die Frist neu.
- * Der Merker steht in <tmp>, wie die Flanken (vorher<n>.json): er ueberlebt ein Update, nicht einen Neustart.
+ * Auto nicht faehrt. ZU = 1 raeumt ab; ZU unbekannt laesst den Stand stehen und meldet nichts. Fahrt beginnt die Frist neu,
+ * ebenso mehr als 10 Minuten ohne Messung.
  */
 function mg_ansage_zeitgeber(array $st, $nr, $jetzt)
 {
-    $f = mg_paths()['tmp'] . '/ansage_offen' . (int) $nr . '.json';
+    $name = 'ansage_offen' . (int) $nr . '.json';
     $zu = isset($st['ZU']) ? (int) $st['ZU'] : -1;
     if ($zu === -1) { return false; }
-    $m = mg_json_lesen($f);
-    if ($zu === 1) {
-        if (!empty($m['seit'])) { mg_write_json($f, array()); }
+    $m = mg_merker_lesen($name);
+    if ($zu === 1 || (isset($st['LAEUFT']) && (int) $st['LAEUFT'] === 1)) {
+        if ($m) { mg_merker_schreiben($name, array()); }
         return false;
     }
-    if (empty($m['seit']) || (isset($st['LAEUFT']) && (int) $st['LAEUFT'] === 1 && empty($m['gesagt']))) {
-        mg_write_json($f, array('seit' => (int) $jetzt, 'gesagt' => 0));
-        return false;
+    if (!empty($m['gesagt'])) { return false; }
+    $gesehen = isset($m['gesehen']) ? (int) $m['gesehen'] : (isset($m['seit']) ? (int) $m['seit'] : 0);
+    $seit = (empty($m['seit']) || (int) $jetzt - $gesehen > 600) ? (int) $jetzt : (int) $m['seit'];
+    $sagen = (int) $jetzt - $seit >= MG_ANSAGE_OFFEN_MIN * 60;
+    return mg_merker_schreiben($name, array('seit' => $seit, 'gesagt' => $sagen ? 1 : 0, 'gesehen' => (int) $jetzt)) && $sagen;
+}
+
+/** Ein Merker "schon gemeldet" im Datenordner als Feld (meld_merker_lesen()). */
+function mg_merker_lesen($name)
+{
+    $m = json_decode(meld_merker_lesen(mg_paths()['datadir'] . '/' . $name), true);
+    return is_array($m) ? $m : array();
+}
+
+/** Einen Merker schreiben, ein leeres Feld loescht ihn; false nur, wenn auch der Ersatz des Moduls misslingt. */
+function mg_merker_schreiben($name, array $m)
+{
+    $wo = meld_merker_schreiben(mg_paths()['datadir'] . '/' . $name, $m ? (string) json_encode($m, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : '', 0600);
+    if ($wo !== 'daten') { mg_log_if_changed('merker', 'Merker der Meldungen nicht geschrieben: Rechte und Platz im Datenordner pruefen.'); }
+    return $wo !== '';
+}
+
+/** Haelt der Zustand hinter einem Anlass an? 1 ja, 0 nein, null unbekannt. Rein. */
+function mg_ansage_haelt($anlass, array $st)
+{
+    $w = function ($k) use ($st) { return isset($st[$k]) ? (int) $st[$k] : -1; };
+    if ($anlass === 'fenster' || $anlass === 'fehler') {
+        $x = $w($anlass === 'fenster' ? 'FENSTEROFFEN' : 'FEHLER');
+        return $x < 0 ? null : (int) ($x > 0);
     }
-    if (!empty($m['gesagt']) || (int) $jetzt - (int) $m['seit'] < MG_ANSAGE_OFFEN_MIN * 60) { return false; }
-    mg_write_json($f, array('seit' => (int) $m['seit'], 'gesagt' => 1));
-    return true;
+    if ($w('LAEUFT') === 1) { return 0; }
+    if ($anlass === 'unverschlossen') { return $w('ZU') < 0 ? null : 1 - $w('ZU'); }
+    if ($w('ZUHAUSE') === 0 || $w('STECKER') === 1) { return 0; }
+    return $w('ZUHAUSE') === 1 && $w('STECKER') === 0 ? 1 : null;
 }
 
 /** Eintraege aus den Ereignissen eines Durchgangs: Liste von array('schluessel', 'text'). Rein bis auf die Sprachdatei. */
@@ -3116,18 +3172,12 @@ function mg_ansage_warte($fn)
 {
     $p = mg_paths();
     if (!is_dir($p['tmp'])) { @mkdir($p['tmp'], 0775, true); }
-    $h = @fopen($p['tmp'] . '/ansage_warte.json', 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
-    $d = json_decode((string) stream_get_contents($h), true);
-    list($neu, $erg) = call_user_func($fn, is_array($d) ? $d : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    $h = meld_auf($p['tmp'] . '/ansage_warte.json');
+    if ($h === null) { return null; }
+    $alt = json_decode((string) stream_get_contents($h), true);
+    list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($p['tmp'] . '/ansage_warte.json', 0600);
     return $erg;
 }
 
@@ -3145,37 +3195,37 @@ function mg_meld_legen($anlass, $schluessel, $text, $cfg = null)
     return 1;
 }
 
-/** 1.1.51: die Eintraege eines Weges ('a' Ansage, 'm' Meldung an SignalBot); ohne 'weg' (vor dem Update gelegt) fuer beide. */
-function mg_meld_weg(array $l, $weg)
-{
-    $aus = array();
-    foreach ($l as $e) {
-        if (!is_array($e)) { continue; }
-        $w = isset($e['weg']) ? (string) $e['weg'] : '';
-        if ($w === '' || $w === $weg) { unset($e['weg']); $aus[] = $e; }
-    }
-    return $aus;
-}
-
 /** Der Teil des Minutenlaufs: Anlaesse dieses Fahrzeugs in die Warteliste. Spricht nicht, wartet auf nichts. */
 function mg_ansage_pruefen(array $ereignisse, array $st, $vorher, $nr, array $cfg, $wagen, $jetzt = null, $kabel = false)
 {
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $offen = mg_ansage_zeitgeber($st, $nr, $jetzt);
-    $tts = mg_tts($cfg);
     /* 1.1.51 (Signal-Welle): Ansage und Meldung an SignalBot je mit ihren eigenen Haken; jeder Eintrag traegt seinen Weg
-     * ('weg' a|m), der Sender trennt sie wieder (mg_meld_weg()). Ohne Ausgabeart und ohne Meldung wie bisher: nichts. */
-    $l = array();
-    if ($tts['mode'] !== 'aus') {
-        foreach (mg_ansage_eintraege($ereignisse, $st, $vorher, $nr,
-                                     (isset($cfg['ansage_haken']) && is_array($cfg['ansage_haken'])) ? $cfg['ansage_haken'] : array(), $wagen, $offen, $kabel) as $e) {
-            $l[] = $e + array('weg' => 'a');
-        }
+     * ('weg' a|m), die Module trennen sie wieder. Ohne Ausgabeart und ohne Meldung wie bisher: nichts. */
+    $wege = array('a' => ansage_hoerbar(mg_tts($cfg), mg_ansage_regeln($cfg), mg_ansage_k()) && isset($cfg['ansage_haken']) && is_array($cfg['ansage_haken']) ? $cfg['ansage_haken'] : array(),
+                  'm' => mg_meld_aktiv($cfg) ? mg_meld_block($cfg)['haken'] : array());
+    $will = function ($a) use ($wege) { return !empty($wege['a'][$a]) || !empty($wege['m'][$a]); };
+    /* Fenster offen oder Befehlsfehler, waehrend kein Weg eingeschaltet war: nach dem Einschalten einmal. */
+    $still = $alt_still = mg_merker_lesen('ansage_still' . (int) $nr . '.json');
+    foreach (array('fenster', 'fehler') as $a) {
+        $haelt = mg_ansage_haelt($a, $st);
+        if ($haelt === 1 && $will($a) && !empty($still[$a])) { $ereignisse[] = $a; }
+        if ($haelt === 1 && !$will($a)) { $still[$a] = 1; } elseif ($haelt !== null) { unset($still[$a]); }
     }
-    if (mg_meld_aktiv($cfg)) {
-        $mg_mb = mg_meld_block($cfg);
-        foreach (mg_ansage_eintraege($ereignisse, $st, $vorher, $nr, $mg_mb['haken'], $wagen, $offen, $kabel) as $e) {
-            $l[] = $e + array('weg' => 'm');
+    if ($still !== $alt_still) { mg_merker_schreiben('ansage_still' . (int) $nr . '.json', $still); }
+    $offen = mg_ansage_zeitgeber($will('unverschlossen') ? $st : array('ZU' => 1), $nr, $jetzt);     // ohne Haken faellt der Stand weg
+    $l = array();
+    foreach ($wege as $w => $haken) {
+        foreach (mg_ansage_eintraege($ereignisse, $st, $vorher, $nr, $haken, $wagen, $offen, $kabel) as $e) { $l[] = $e + array('weg' => $w); }
+    }
+    $neu = array('unverschlossen' => $offen, 'kabel_vergessen' => $kabel, 'fenster' => in_array('fenster', $ereignisse, true), 'fehler' => in_array('fehler', $ereignisse, true));
+    foreach ($neu as $a => $gelegt) {
+        $haelt = mg_ansage_haelt($a, $st);
+        if ($haelt === null) { continue; }
+        if ($a === 'kabel_vergessen' && $haelt === 1 && !$gelegt && $will($a) && ansage_nachtruhe(mg_ansage_regeln($cfg), $jetzt)) { continue; }
+        $nach = mg_meld_nachholen($a . ':' . (int) $nr, $will($a) ? ($gelegt ? 2 : $haelt) : 0, $jetzt);
+        foreach ($wege as $w => $haken) {
+            if (strpos($nach, $w) === false || empty($haken[$a])) { continue; }
+            foreach (mg_ansage_eintraege(array($a), $st, $vorher, $nr, array($a => 1), $wagen, $a === 'unverschlossen', $a === 'kabel_vergessen') as $e) { $l[] = $e + array('weg' => $w); }
         }
     }
     if (!$l) { return 0; }
@@ -3232,11 +3282,8 @@ function mg_ansage_lauf($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= MG_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
-    if ($frisch) {     // 1.1.51: die Eintraege der Meldung an SignalBot, dann die der Ansage
-        mg_meld_senden(mg_meld_weg($frisch, 'm'), mg_config());
-        $frisch = mg_meld_weg($frisch, 'a');
-    }
     if ($frisch) {
+        mg_meld_senden($frisch, mg_config());
         mg_ansage_token_pflegen();
         $cfg = mg_config();
         $a = ansage_regel_sprechen($frisch, mg_tts($cfg), mg_ansage_regeln($cfg), mg_ansage_k());
@@ -3244,7 +3291,7 @@ function mg_ansage_lauf($jetzt = null)
         if ($a['r'] !== null) {
             mg_log_if_changed('ansage_lage', $a['r']['stand'] === 0 ? ansage_kurz($a['r']) : 'gesprochen');
             if ($a['r']['stand'] === 1) { mg_log('Ansage: ' . ansage_regel_kurz($a)); }
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             mg_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
@@ -3339,14 +3386,18 @@ function mg_kabel_ruhe_heute(array $r, $jetzt, array $k, $warnt, &$merk = null)
     return array(ansage_nachtruhe($merk, $jetzt), (string) $merk['bis']);
 }
 
-/** Der Teil des Minutenlaufs: Merker lesen, entscheiden, nur bei einer Aenderung schreiben. Ohne einen Haken geschieht nichts. */
+/** Der Teil des Minutenlaufs: Merker lesen, entscheiden, nur bei einer Aenderung schreiben. Ohne einen Haken faellt der Merker weg. */
 function mg_kabel_pruefen(array $st, $nr, array $cfg, $jetzt = null)
 {
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $haken = !empty($cfg['notify']['kabel_vergessen']) || !empty($cfg['ansage_haken']['kabel_vergessen']) || meld_anlass_an(mg_meld_block($cfg), 'kabel_vergessen');     // 1.1.51: statt signal_kabel
-    if (!$haken) { return false; }
-    $f = mg_paths()['tmp'] . '/kabel' . (int) $nr . '.json';
-    $m = mg_json_lesen($f);
+    $haken = !empty($cfg['notify']['kabel_vergessen']) || (!empty($cfg['ansage_haken']['kabel_vergessen']) && ansage_hoerbar(mg_tts($cfg), mg_ansage_regeln($cfg), mg_ansage_k()))
+        || meld_anlass_an(mg_meld_block($cfg), 'kabel_vergessen');     // 1.1.51: statt signal_kabel
+    $name = 'kabel' . (int) $nr . '.json';
+    $m = mg_merker_lesen($name);
+    if (!$haken) {
+        if ($m) { mg_merker_schreiben($name, array()); }
+        return false;
+    }
     $in = null;
     if (!empty($cfg['haus_abfahrt_ein'])) {
         $c = mg_haus_quellen();
@@ -3360,7 +3411,7 @@ function mg_kabel_pruefen(array $st, $nr, array $cfg, $jetzt = null)
     $warnt = function ($n, $b) use ($st, $m, $cfg, $in, $jetzt) { list($f) = mg_kabel_entscheiden($st, $m, $cfg, $in, $n, $b, $jetzt); return $f; };
     list($nacht, $bis) = mg_kabel_ruhe_heute($r, $jetzt, mg_ansage_k(), $warnt);
     list($faellig, $neu) = mg_kabel_entscheiden($st, $m, $cfg, $in, $nacht, $bis, $jetzt);
-    if ($neu !== $m) { mg_write_json($f, $neu); }
+    if ($neu !== $m && !mg_merker_schreiben($name, $neu)) { return false; }
     return $faellig;
 }
 
@@ -3903,7 +3954,13 @@ function mg_check_events($st, $nr = 1)
 
     /* 1.1.31 (Plan Sprachansagen): bis 1.1.30 eine elseif-Kette - je Durchgang nur EINE Meldung, gleichzeitige Ereignisse gingen
      * verloren (Kabel ab und Ladeziel im selben Lauf: das Kabel fehlte). Jetzt alle, in einem Text. */
-    $ereignisse = $vorher ? mg_ereignisse($st, $vorher) : array();
+    /* Verriegelung, Fenster und Befehlsfehler gegen den letzten bekannten Stand: ueber Neustart und Luecken hinweg. */
+    $zuletzt = $alt_zuletzt = mg_merker_lesen('zustand' . (int) $nr . '.json');
+    $ereignisse = $vorher || $zuletzt ? mg_ereignisse($st, $zuletzt + $vorher) : array();
+    foreach (array('ZU', 'FENSTEROFFEN', 'FEHLER') as $k) {
+        if ((int) $st[$k] >= 0) { $zuletzt[$k] = (int) ($st[$k] > 0); }
+    }
+    if ($zuletzt !== $alt_zuletzt) { mg_merker_schreiben('zustand' . (int) $nr . '.json', $zuletzt); }
     $teile = array();
     foreach (array('soc_voll' => array('soc_voll', mg_t('MELDUNG.GELADEN') . ' ' . round($st['SOC']) . ' %.'),
                    'kabel_ein' => array('stecker', mg_t('MELDUNG.KABEL_EIN')), 'kabel_ab' => array('stecker', mg_t('MELDUNG.KABEL_AB')),
@@ -4351,7 +4408,7 @@ function mg_automatik()
             $t = sprintf(mg_t_in('MELDUNG.VORKLIMA_GESCHEITERT', mg_lb_sprache()), mg_fahrzeugname($nr, $cfg),
                 MG_VORKLIMA_VERSUCHE);
             mg_log('Automatik Vorklimatisierung: ' . $t);
-            mg_benachrichtigen(3, $t);
+            mg_glocke(array(3, $t));
             mg_meld_legen('vorklima', 'vorklima:' . $nr, $t, $cfg);     // 1.1.51: dazu an SignalBot (Haken vorklima)
         }
         $merk['vorklima'][(string) $nr] = $m;
@@ -7051,12 +7108,6 @@ function mg_gw_merk_schreiben($id, $hash, $zeit = null)
     return mg_write_atomic(mg_gw_merkdatei(), $inhalt, 0600);
 }
 
-/** a2: der Merker der Benachrichtigung (Datenordner - kein Zustand fuer die Sicherung). */
-function mg_broker_wechsel_datei()
-{
-    return mg_paths()['datadir'] . '/broker_wechsel.json';
-}
-
 /** a2: das Zwischenstueck zu notify_ext(). */
 function mg_notify_programm()
 {
@@ -7097,23 +7148,59 @@ function mg_benachrichtigen($schwere, $text)
     fclose($pipes[1]);
     fclose($pipes[2]);
     $rc = mg_proc_abwarten($proc, 1);
-    return array($rc === 0, mg_kuerzen(trim(preg_replace('/\s+/', ' ', $aus)), 200));
+    return array(strpos($aus, 'ABLEGEN') !== false && in_array($rc, array(0, 124, 137), true), mg_kuerzen(trim(preg_replace('/\s+/', ' ', $aus)), 200));
+}
+
+/** Eine Benachrichtigung ($neu: Schwere, Text), die sich ablegen laesst oder wiederkommt: nach einer Minute, dann in doppelten Abstaenden bis 15 Minuten,
+ *  hoechstens zwoelf Stunden lang. Ohne $neu in jedem Takt. */
+function mg_glocke($neu = null)
+{
+    $f = mg_paths()['datadir'] . '/glocke_offen.json';
+    $alt = meld_merker_lesen($f);
+    $offen = (array) json_decode($alt, true);
+    if ($neu) { $offen[] = array($neu[0], $neu[1], time(), 0); }
+    $noch = array();
+    $fehl = false;
+    foreach ($offen as $e) {
+        list($schwere, $text, $seit, $zuletzt) = $e;
+        $jetzt = time();
+        if ($fehl || abs($jetzt - $zuletzt) < min(900, max(60, $zuletzt - $seit))) {
+            $noch[] = $e;
+        } elseif ($jetzt - $seit <= 43200 && !mg_benachrichtigen($schwere, $text)[0]) {
+            $fehl = true;
+            $noch[] = array($schwere, $text, $seit, $jetzt);
+        }
+    }
+    $text = $noch ? (string) json_encode($noch, JSON_INVALID_UTF8_SUBSTITUTE) : '';
+    if ($text !== $alt) { meld_merker_schreiben($f, $text, 0600); }
+}
+
+function mg_broker_text()
+{
+    return sprintf(mg_t_in('GW.BROKER_GEAENDERT_MELDUNG', mg_lb_sprache()), mg_gw_name());
+}
+
+/** Der geaenderte Broker-Zugang an SignalBot; $stand wie bei mg_meld_nachholen(). */
+function mg_broker_melden($paar, $stand, $cfg)
+{
+    $s = 'broker_zugang:' . $paar;
+    if (!meld_anlass_an(mg_meld_block($cfg), 'broker_zugang')) { $stand = 0; }
+    if (mg_meld_nachholen($s, $stand, time()) !== '' || $stand === 2) { mg_meld_legen('broker_zugang', $s, mg_broker_text(), $cfg); }
 }
 
 /**
  * a2: Broker-Zugang gegen den Zugang des Containers vergleichen und bei
- * Abweichung EINMAL benachrichtigen (je Paar alt>neu). Vom Takt gerufen.
+ * Abweichung in zwei Laeufen in Folge EINMAL benachrichtigen (je Paar alt>neu).
+ * Vom Takt gerufen. Ohne lesbaren Zugang in der general.json: unbekannt.
  * Rueckgabe (fuer Protokoll und Pruefstand): kein_container | vorgang |
- * unbekannt | gleich | gemeldet | schon_gemeldet | spaeter | fehler.
+ * unbekannt | gleich | abwarten | gemeldet | schon_gemeldet | spaeter | fehler.
  */
 function mg_broker_wechsel_pruefen($cfg = null)
 {
-    $datei = mg_broker_wechsel_datei();
+    $name = 'broker_wechsel.json';     // kein Zustand fuer die Sicherung
     $merk = mg_gw_merk_lesen();
     if ($merk === null) {
-        if (is_file($datei)) {
-            @unlink($datei);
-        }
+        mg_merker_schreiben($name, array());
         return 'kein_container';
     }
     $v = mg_gw_vorgang();
@@ -7123,7 +7210,7 @@ function mg_broker_wechsel_pruefen($cfg = null)
     if ($cfg === null) {
         $cfg = mg_config();
     }
-    $st = mg_json_lesen($datei);
+    $st = mg_merker_lesen($name);
     $hash = $merk['hash'];
     if ($hash === '') {
         // Merkdatei aus 1.1.18-1.1.20: das Label hoechstens einmal je Stunde nachlesen.
@@ -7131,7 +7218,7 @@ function mg_broker_wechsel_pruefen($cfg = null)
             return 'unbekannt';
         }
         $st['gefragt'] = time();
-        mg_write_json($datei, $st, 0600);
+        mg_merker_schreiben($name, $st);
         if (mg_docker_bin() === '') {
             return 'unbekannt';
         }
@@ -7147,34 +7234,46 @@ function mg_broker_wechsel_pruefen($cfg = null)
         $hash = $k['brokerhash'];
         mg_gw_merk_schreiben($k['id'], $hash, $merk['zeit']);
     }
-    $jetzt = mg_gw_brokerhash(mg_broker_zugang($cfg));
+    $zugang = mg_broker_zugang($cfg);
+    $jetzt = mg_gw_brokerhash($zugang);
     if ($jetzt === $hash) {
         if (!empty($st['gemeldet'])) {
             mg_log('Broker-Zugang und Gateway-Container stimmen wieder ueberein - die Benachrichtigung ist erledigt.');
-            unset($st['gemeldet'], $st['versuch'], $st['paar']);
-            mg_write_json($datei, $st, 0600);
+        }
+        if (isset($st['gemeldet']) || isset($st['paar']) || isset($st['gesehen'])) {
+            if (isset($st['paar'])) { mg_broker_melden($st['paar'], 0, $cfg); }
+            unset($st['gemeldet'], $st['versuch'], $st['paar'], $st['gesehen']);
+            mg_merker_schreiben($name, $st);
         }
         return 'gleich';
     }
+    if ($zugang['quelle'] === 'keine') {
+        return 'unbekannt';
+    }
     $paar = $hash . '>' . $jetzt;
     if (isset($st['gemeldet']) && $st['gemeldet'] === $paar) {
+        mg_broker_melden($paar, 1, $cfg);
         return 'schon_gemeldet';
+    }
+    if (!isset($st['gesehen']) || $st['gesehen'] !== $paar) {
+        $st['gesehen'] = $paar;
+        mg_merker_schreiben($name, $st);
+        return 'abwarten';
     }
     if (isset($st['paar'], $st['versuch']) && $st['paar'] === $paar && time() - (int) $st['versuch'] < 900
         && (int) $st['versuch'] <= time()) {
         return 'spaeter';
     }
-    $text = sprintf(mg_t_in('GW.BROKER_GEAENDERT_MELDUNG', mg_lb_sprache()), mg_gw_name());
-    if (!isset($st['paar']) || $st['paar'] !== $paar) {     // 1.1.51: an SignalBot einmal je Paar (nicht bei jedem neuen Versuch)
-        mg_meld_legen('broker_zugang', 'broker_zugang:' . $paar, $text, $cfg);
-    }
-    list($ok, $aus) = mg_benachrichtigen(3, $text);
+    $alt = isset($st['paar']) ? $st['paar'] : '';     // 1.1.51: an SignalBot einmal je Paar (nicht bei jedem neuen Versuch)
+    if ($alt !== '' && $alt !== $paar) { mg_broker_melden($alt, 0, $cfg); }
+    mg_broker_melden($paar, $alt === $paar ? 1 : 2, $cfg);
+    list($ok, $aus) = mg_benachrichtigen(3, mg_broker_text());
     $st['paar'] = $paar;
     $st['versuch'] = time();
     if ($ok) {
         $st['gemeldet'] = $paar;
     }
-    mg_write_json($datei, $st, 0600);
+    mg_merker_schreiben($name, $st);
     mg_log('Der Broker-Zugang weicht von dem des Gateway-Containers ab (Kennwort, Benutzer, Adresse oder Port '
         . 'geaendert) - ' . ($ok ? 'LoxBerry-Benachrichtigung abgelegt (einmal je Aenderung).'
             : 'die LoxBerry-Benachrichtigung liess sich NICHT ablegen (' . $aus . '). Neuer Versuch in 15 min.'));
@@ -10515,8 +10614,8 @@ if (!function_exists('mg_meld_block')) {
  *
  * Auftrag des Hausherrn 23.11.2026, Entscheidungen 23./24.11.2026: dieselben Anlaesse wie die Ansage, eigener Haken je
  * Anlass, ab Werk aus; Sperre, Bremse und Versand im Modul. Die Erkennung laeuft auch ohne Ausgabeart, wenn eine Meldung
- * eingeschaltet ist (mg_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will
- * (mg_meld_will()); der Sender trennt die Wege wieder (mg_meld_nur_ansage()).
+ * eingeschaltet ist (mg_meld_aktiv()), und legt einen Anlass hin, wenn Ansage ODER Meldung ihn will;
+ * 'weg' am Eintrag sagt den Modulen, fuer wen er ist.
  */
 
 /** Die meldbaren Anlaesse: Name => Beschriftung (dieselben wie die Ansage). */
@@ -10560,30 +10659,23 @@ function mg_meld_aktiv($cfg = null)
     return meld_irgendein_an(mg_meld_block($cfg));
 }
 
-/** Will die Ansage ODER die Meldung diesen Anlass? */
-function mg_meld_will($a, $cfg = null)
-{
-    if ($cfg === null) { $cfg = mg_config(); }
-    return mg_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(mg_meld_block($cfg), (string) $a);
-}
-
 /** Der Kontext des Moduls: Datenordner (data/plugins/<ordner>, daraus der Absender) und Texte - wie bei der Ansage. */
 function mg_meld_k()
 {
     return mg_ansage_k();
 }
 
-/** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */
-function mg_meld_nur_ansage(array $l, $cfg = null)
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function mg_meld_nachholen($s, $stand, $jetzt)
 {
-    if ($cfg === null) { $cfg = mg_config(); }
-    $anl = mg_meld_anlaesse();
-    $aus = array();
-    foreach ($l as $e) {
-        if (is_array($e) && array_key_exists(meld_anlass_von($e), $anl) && !mg_ansage_anlass_sprache(meld_anlass_von($e), $cfg)) { continue; }
-        $aus[] = $e;
-    }
-    return $aus;
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = mg_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = mg_config();
+        $a = (string) strtok($s, '|:');
+        return array('block' => mg_meld_block($c), 'm' => mg_meld_block($c)['sperre_min'], 'a' => mg_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => mg_ansage_anlass_sprache($a, $c) && ansage_hoerbar(mg_tts($c), mg_ansage_regeln($c), mg_ansage_k()));
+    });
 }
 
 /** Die Eintraege an SignalBot melden. Protokoll: eine Zeile, wenn gesendet oder gescheitert (nie der Text). */

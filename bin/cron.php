@@ -168,6 +168,7 @@ if (mg_bruecke_laden()) {
  * 1.1.20 sagte es nur die gelbe Ampel im Reiter. Vor der Frage
  * "eingerichtet?": der Container kann vor dem ersten Fahrzeug da sein. */
 mg_broker_wechsel_pruefen();
+mg_glocke();
 
 /* 1.1.31: nie $cfg in diesem globalen Bereich: das LoxBerry-SDK ueberschreibt beim Lesen der general.json ein globales $cfg mit einem stdClass
  * (Ausfall am Geraet 01.11.2026, "Cannot use object of type stdClass as array"). */

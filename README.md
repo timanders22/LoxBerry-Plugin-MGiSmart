@@ -1,6 +1,6 @@
 # LoxBerry-Plugin: MG iSmart
 
-Version 1.1.55
+Version 1.1.56
 
 Bringt die Daten eines oder mehrerer **MG-Elektrofahrzeuge** (iSMART / SAIC)
 nach Loxone — Ladestand, Reichweite, Ladeleistung, Türen, Fenster, Reifendruck,
@@ -8,6 +8,20 @@ Klima, Standort — und schickt Befehle zurück: Laden stoppen, Ziel-Ladestand,
 Ladestrombegrenzung, Standklima, „Auto finden".
 
 Kompatibel mit LoxBerry 3.x und **LoxBerry 4** (reines PHP, PHP 7.4 und 8.x).
+
+## Neu in 1.1.56
+
+- **Berichtigt – „steht seit 10 Minuten unverschlossen“ nach einem Neustart:** Wurde das offene Auto schon gemeldet, kommt nach einem Neustart des LoxBerry keine zweite Meldung mehr, solange es offen bleibt. War der LoxBerry länger als zehn Minuten aus, zählt diese Zeit nicht zu den zehn Minuten. Nach einer Fahrt beginnen die zehn Minuten immer neu: Bleibt das Auto am Ziel offen, kommt die Meldung dort erneut, auch wenn es schon vor der Fahrt unverschlossen gemeldet wurde.
+- **Berichtigt – „Kabel vergessen“ nach einem Neustart:** Die Warnung kommt auch über einen Neustart des LoxBerry hinweg höchstens einmal je Standzeit und Kalendertag. Bisher kam sie danach am selben Abend ein zweites Mal.
+- **Berichtigt – „Broker-Zugang geändert“:** Kann das Plugin die `general.json` in einem Augenblick nicht lesen, meldet es keinen geänderten Broker-Zugang mehr. Gemeldet wird erst, wenn der geänderte Zugang in zwei Minutenläufen hintereinander gilt.
+- **Voller oder schreibgeschützter Speicher:** Auch wenn sich im Datenordner des Plugins nichts speichern lässt, kommt jede dieser drei Meldungen nur einmal. Ein Hinweis darauf steht im Protokoll.
+- **Berichtigt – Fenster offen und Befehlsfehler:** Beginnt das eine oder das andere, während der LoxBerry aus ist, oder fehlt der Wert kurz davor in einer Antwort, kommt die Meldung danach trotzdem, und zwar einmal. Bisher blieb sie aus.
+- **Berichtigt – Meldung aus- und wieder eingeschaltet:** „Kabel vergessen“ und „steht seit 10 Minuten unverschlossen“ beginnen mit dem Einschalten neu. Bisher konnte die erste Meldung danach ausbleiben, weil eine Warnung von früher noch als gemeldet galt oder das Auto schon während der Pause offen stand.
+- **Ansagen und SignalBot:** Tritt dieselbe Störung bald nach ihrem Ende wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Ist der MQTT-Broker gerade nicht erreichbar, geht die Meldung an SignalBot hinaus, sobald er wieder da ist; bisher ging sie verloren.
+- **Fahrzeug mit neuer Nummer:** Rückt ein Fahrzeug auf eine andere Nummer, weil darüber eines ausgetragen oder eingefügt wurde, geht mit, was für dieses Fahrzeug schon gemeldet ist: Die Meldung kommt nicht noch einmal, und eine noch wartende geht nicht verloren. Was an einem neu eingetragenen Fahrzeug schon ansteht, wird einmal gemeldet.
+- **Benachrichtigung im LoxBerry geht nicht verloren:** Lässt sich die Meldung über eine gescheiterte Vorklimatisierung gerade nicht im Benachrichtigungszentrum ablegen, versucht das Plugin es bis zu zwölf Stunden lang erneut. Bisher entfiel sie.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **LoxBerry-Benachrichtigung geht nicht mehr verloren:** Nimmt der Webserver des LoxBerry sie gerade nicht an, etwa kurz nach einem Stromausfall, versucht es das Plugin später erneut.
 
 ## Neu in 1.1.55
 
